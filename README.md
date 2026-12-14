@@ -1,6 +1,6 @@
 # PCI - PC Interface
 
-![PCI logo](docs/screenshots/pci-logo.png)
+<img width="256" height="256" alt="PCI logo" src="https://github.com/user-attachments/assets/b4eb26cc-5207-4774-b416-cf941707376f" />
 
 PCI is an interface that allows applications to read and write the memory of
 a PC game running on the computer, so that they can autotrack it.
@@ -29,15 +29,15 @@ a grey monitor means nothing is attached, a dark blue monitor with a green
 dot means a process is attached, and a dark blue monitor with an orange dot
 means PCI is waiting for the attached game to start again.
 
-![PCI tray icons: not attached, attached, waiting to reattach](docs/screenshots/tray-icons.png)
+<img width="660" height="170" alt="PCI tray icons: not attached, attached, waiting to reattach" src="https://github.com/user-attachments/assets/24b2f29f-0c26-4733-a7af-61f56093ea4a" />
 
 The idle icon, as it appears in the Windows notification area (enlarged):
 
-![PCI tray icon in the notification area](docs/screenshots/tray-icon-idle-real.png)
+<img width="64" height="64" alt="PCI tray icon in the notification area" src="https://github.com/user-attachments/assets/ccd37d90-e565-4ed7-8f8a-6e25771a7ece" />
 
 Clicking the tray icon will reveal this menu:
 
-![PCI tray menu](docs/screenshots/tray-menu.png)
+<img width="197" height="159" alt="PCI tray menu" src="https://github.com/user-attachments/assets/ce51b0e1-e277-4573-8c5f-91fa9cc1cfc1" />
 
 The top menu item is for informational purposes and shows the current state:
 "Not attached", "Attached to <game> (pid <n>)", or
@@ -54,7 +54,7 @@ pid. Processes you attached to before are shown at the top, marked ★.
 Select the game and click "Attach". This click is what gives applications
 access to that game; nothing else can attach PCI to a process.
 
-![PCI process picker](docs/screenshots/process-picker.png)
+<img width="762" height="466" alt="PCI process picker" src="https://github.com/user-attachments/assets/73add946-e84d-49ba-b647-2d5420740603" />
 
 The "Detach" menu item stops all memory access. It is greyed out when
 nothing is attached.
@@ -64,7 +64,7 @@ the reattach window and the gRPC port, clear the recent list, and see where
 the settings file is and which version of PCI is running. See
 [Configuration](#configuration).
 
-![PCI settings window](docs/screenshots/settings-window.png)
+<img width="641" height="332" alt="PCI settings window" src="https://github.com/user-attachments/assets/6307ae09-8afa-4179-bb7b-b575bd990e8c" />
 
 The "Quit" menu item exits PCI.
 
