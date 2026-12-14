@@ -376,7 +376,7 @@ func (r *Reader) open(pid uint32) (*session, bool) {
 	if !darwinPathAllowed(path) {
 		return nil, false
 	}
-	var opened C.pc_task
+	var opened C.struct_pc_task
 	if C.pc_open_task(C.int(pid), &opened) != 0 || opened.port == 0 {
 		return nil, false
 	}
@@ -599,7 +599,7 @@ func listPids() []uint32 {
 
 func visibleMacWindows() (map[uint32]string, bool) {
 	found := map[uint32]string{}
-	buf := make([]C.pc_window, 4096)
+	buf := make([]C.struct_pc_window, 4096)
 	n := int(C.pc_windows(&buf[0], C.int(len(buf))))
 	if n < 0 {
 		return found, false
