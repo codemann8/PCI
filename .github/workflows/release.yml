@@ -1,0 +1,355 @@
+# Builds PCI on every push and pull request, and on a version tag (v*) also
+# publishes the packages to that tag's GitHub release.
+#
+# Modeled on SNI's release workflow (https://github.com/alttpo/sni): one job per
+# platform, an artifact from every build, and svenstaro/upload-release-action
+# to attach the packages to the release.
+#
+# To cut a release: commit, push, then push a tag that matches the VERSION file,
+# for example  git tag v1.0.0.0 && git push origin v1.0.0.0
+#
+# The version shown by PCI comes from the tag (without the leading "v"); builds
+# that are not from a tag use the VERSION file.
+
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+    branches: [ '**' ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+env:
+  # Fyne's Linux build dependencies (see README.md > How to Build).
+  FYNE_LINUX_DEPS: gcc libgl1-mesa-dev xorg-dev libwayland-dev libxkbcommon-dev
+  # Cross compiler for the Windows 386 and arm64 builds. One download has the
+  # gcc/clang drivers for x86_64, i686 and aarch64.
+  LLVM_MINGW_VERSION: '20261202'
+
+jobs:
+  go-test:
+    name: Go Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Set up linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y ${{ env.FYNE_LINUX_DEPS }}
+
+      - name: Check the tag against the VERSION file
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          want="v$(tr -d '[:space:]' < VERSION)"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "::warning title=Version mismatch::tag $GITHUB_REF_NAME does not match the VERSION file ($want). The binaries use the tag."
+          fi
+
+      - run: go vet ./...
+
+      - run: go test ./...
+
+  # Creates the release once, so the platform jobs below only have to upload to
+  # it and do not race to create it.
+  create-release:
+    name: Create release
+    needs: go-test
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the release if it does not exist yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "PCI ${TAG#v}" --generate-notes
+
+  windows:
+    name: ${{ matrix.name }}
+    needs: [ go-test, create-release ]
+    if: ${{ !cancelled() && needs.go-test.result == 'success' && needs.create-release.result != 'failure' }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goarch: amd64
+            name: win-amd64
+            cc: gcc            # MinGW-w64 gcc that comes with the runner image
+          - goarch: "386"
+            name: win-x86
+            cc: i686-w64-mingw32-gcc      # from llvm-mingw
+            llvm: true
+          - goarch: arm64
+            name: win-arm64
+            cc: aarch64-w64-mingw32-gcc   # from llvm-mingw
+            llvm: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Work out the version and package name
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+          fi
+          REF="${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "basename=pci-$REF-windows-${{ matrix.goarch }}" >> "$GITHUB_ENV"
+
+      - name: Install llvm-mingw (cross compiler for ${{ matrix.goarch }})
+        if: ${{ matrix.llvm }}
+        shell: pwsh
+        run: |
+          $name = "llvm-mingw-${{ env.LLVM_MINGW_VERSION }}-ucrt-x86_64"
+          Invoke-WebRequest -Uri "https://github.com/mstorsjo/llvm-mingw/releases/download/${{ env.LLVM_MINGW_VERSION }}/$name.zip" -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\llvm-mingw.zip" -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\$name\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Compiler
+        run: ${{ matrix.cc }} --version
+
+      - name: Generate Windows resources
+        # The icon and version info come from winres/winres.json; the version
+        # is replaced with the tag's. This writes cmd/pci/rsrc_windows_*.syso.
+        run: |
+          cd winres
+          go run github.com/tc-hib/go-winres@latest make --in winres.json --arch 386,amd64,arm64 --out ../cmd/pci/rsrc --product-version "$VERSION" --file-version "$VERSION"
+
+      - name: Build PCI
+        env:
+          CGO_ENABLED: '1'
+          GOOS: windows
+          GOARCH: ${{ matrix.goarch }}
+          CC: ${{ matrix.cc }}
+        run: |
+          mkdir "$basename"
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$VERSION" -o "./$basename/PCI.exe" ./cmd/pci
+
+      - name: Collect files
+        run: |
+          cp README.md LICENSE LICENSE.SNI "$basename"
+          cp protos/pci/pci.proto "$basename"
+          if [ -d docs/screenshots ]; then mkdir -p "$basename/docs" && cp -r docs/screenshots "$basename/docs/"; fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.basename }}
+          path: ${{ env.basename }}/
+
+      - name: Package ${{ env.basename }}.zip
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        shell: pwsh
+        run: Compress-Archive -DestinationPath "${{ env.basename }}.zip" -Path "${{ env.basename }}/*"
+
+      - name: Upload binaries to release
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ github.ref_name }}
+          overwrite: true
+          asset_name: ${{ env.basename }}.zip
+          file: ${{ github.workspace }}/${{ env.basename }}.zip
+
+  macos:
+    # One universal (Intel + Apple Silicon) PCI.app. PCI only lives in the menu
+    # bar, so it is packaged as an app bundle with LSUIElement set: no Dock icon
+    # and no Terminal window when it is opened from Finder.
+    name: macos
+    needs: [ go-test, create-release ]
+    if: ${{ !cancelled() && needs.go-test.result == 'success' && needs.create-release.result != 'failure' }}
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Work out the version and package name
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+          fi
+          REF="${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "basename=pci-$REF-darwin-universal" >> "$GITHUB_ENV"
+
+      - name: Build PCI (amd64, arm64)
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=$VERSION" \
+              -o "$RUNNER_TEMP/pci.$arch" ./cmd/pci
+          done
+
+      - name: Make PCI.app
+        run: |
+          app="$basename/PCI.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/PCI" "$RUNNER_TEMP/pci.amd64" "$RUNNER_TEMP/pci.arm64"
+          lipo -info "$app/Contents/MacOS/PCI"
+
+          # icon.icns from the 256 px app icon
+          iconset="$RUNNER_TEMP/PCI.iconset"
+          mkdir -p "$iconset"
+          src=internal/ui/assets/icon.png
+          for spec in 16:icon_16x16 32:icon_16x16@2x 32:icon_32x32 64:icon_32x32@2x 128:icon_128x128 256:icon_128x128@2x 256:icon_256x256; do
+            sips -z "${spec%%:*}" "${spec%%:*}" "$src" --out "$iconset/${spec#*:}.png" >/dev/null
+          done
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/PCI.icns"
+
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>PCI</string>
+            <key>CFBundleDisplayName</key><string>PCI</string>
+            <key>CFBundleIdentifier</key><string>io.github.codemann8.pci</string>
+            <key>CFBundleExecutable</key><string>PCI</string>
+            <key>CFBundleIconFile</key><string>PCI</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+            <key>LSMinimumSystemVersion</key><string>10.13</string>
+            <key>LSUIElement</key><true/>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          # Ad-hoc signature, so the universal binary runs on Apple Silicon.
+          # It is not notarized; see README.md.
+          codesign --force --deep --sign - "$app"
+
+      - name: Collect files
+        run: |
+          cp README.md LICENSE LICENSE.SNI "$basename"
+          cp protos/pci/pci.proto "$basename"
+          if [ -d docs/screenshots ]; then mkdir -p "$basename/docs" && cp -r docs/screenshots "$basename/docs/"; fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.basename }}
+          path: ${{ env.basename }}/
+
+      - name: Package ${{ env.basename }}.tar.gz
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        run: tar czf "$basename.tar.gz" "$basename/"
+
+      - name: Upload binaries to release
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ github.ref_name }}
+          overwrite: true
+          asset_name: ${{ env.basename }}.tar.gz
+          file: ${{ github.workspace }}/${{ env.basename }}.tar.gz
+
+  linux:
+    # PCI has no "notray" variant: it needs a system tray and exits without one.
+    name: ${{ matrix.name }}
+    needs: [ go-test, create-release ]
+    if: ${{ !cancelled() && needs.go-test.result == 'success' && needs.create-release.result != 'failure' }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goarch: amd64
+            name: linux-amd64
+          # GitHub's arm64 runner, so no cross compiler or arm64 dev packages are
+          # needed. These runners are only free for public repositories.
+          - os: ubuntu-24.04-arm
+            goarch: arm64
+            name: linux-arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Set up linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y ${{ env.FYNE_LINUX_DEPS }}
+
+      - name: Work out the version and package name
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(tr -d '[:space:]' < VERSION)"
+          fi
+          REF="${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "basename=pci-$REF-linux-${{ matrix.goarch }}" >> "$GITHUB_ENV"
+
+      - name: Build PCI
+        run: |
+          mkdir "$basename"
+          CGO_ENABLED=1 GOOS=linux GOARCH=${{ matrix.goarch }} go build -trimpath \
+            -ldflags "-s -w -X main.version=$VERSION" \
+            -o "./$basename/pci" ./cmd/pci
+
+      - name: Collect files
+        run: |
+          cp README.md LICENSE LICENSE.SNI "$basename"
+          cp protos/pci/pci.proto "$basename"
+          if [ -d docs/screenshots ]; then mkdir -p "$basename/docs" && cp -r docs/screenshots "$basename/docs/"; fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.basename }}
+          path: ${{ env.basename }}/
+
+      - name: Package ${{ env.basename }}.tar.xz
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        run: tar cJf "$basename.tar.xz" "$basename/"
+
+      - name: Upload binaries to release
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ github.ref_name }}
+          overwrite: true
+          asset_name: ${{ env.basename }}.tar.xz
+          file: ${{ github.workspace }}/${{ env.basename }}.tar.xz
