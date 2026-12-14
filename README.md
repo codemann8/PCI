@@ -54,7 +54,7 @@ pid. Processes you attached to before are shown at the top, marked ★.
 Select the game and click "Attach". This click is what gives applications
 access to that game; nothing else can attach PCI to a process.
 
-<img width="762" height="592" alt="PCI process picker" src="https://github.com/user-attachments/assets/a45ab32a-a7c8-40f0-b094-9cc25f384dcc" />
+<img width="762" height="466" alt="PCI process picker" src="https://github.com/user-attachments/assets/73add946-e84d-49ba-b647-2d5420740603" />
 
 The "Detach" menu item stops all memory access. It is greyed out when
 nothing is attached.
