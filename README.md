@@ -33,7 +33,7 @@ means PCI is waiting for the attached game to start again.
 
 The idle icon, as it appears in the Windows notification area (enlarged):
 
-<img width="192" height="192" alt="PCI tray icon in the notification area" src="https://github.com/user-attachments/assets/ccd37d90-e565-4ed7-8f8a-6e25771a7ece" />
+<img width="64" height="64" alt="PCI tray icon in the notification area" src="https://github.com/user-attachments/assets/ccd37d90-e565-4ed7-8f8a-6e25771a7ece" />
 
 Clicking the tray icon will reveal this menu:
 
