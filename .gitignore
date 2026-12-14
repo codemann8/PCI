@@ -1,0 +1,14 @@
+# build output (the build scripts write to the parent folder, but just in case)
+*.exe
+/pci
+*.test
+*.out
+# local logs
+*.log
+*.log.old
+.idea/
+.vscode/
+# build logs from builds started in the background
+build*.log
+# temporary helper scripts for background builds
+build[0-9]*.ps1
